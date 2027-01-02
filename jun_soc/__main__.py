@@ -9,7 +9,7 @@ import secrets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
-from .core import Store, strict_json, SOURCES, STATES
+from .core import Store, strict_json, STATES
 from .live import LiveStore, Poller
 
 STATIC = Path(__file__).parent / "static"
@@ -96,7 +96,7 @@ def create_server(store, port=8780, token=None):
                         raise ValueError("invalid query")
                     kind=q.get("kind",["all"])[0]; source=q.get("source",["all"])[0]
                     limit=int(q.get("limit",["100"])[0]); before=int(q["before"][0]) if "before" in q else None
-                    if kind not in ("all","observation","alert","finding") or source not in ("all",*SOURCES) or not 1<=limit<=250 or (before is not None and not 1<=before<2**63):
+                    if kind not in ("all","observation","alert","finding") or source not in ("all",*store.sources) or not 1<=limit<=250 or (before is not None and not 1<=before<2**63):
                         raise ValueError("invalid filter")
                     return self.js(200,store.events(kind,source,limit,before))
                 if path in ("/api/v1/export.json","/api/v1/export.csv"):
@@ -131,6 +131,9 @@ def create_server(store, port=8780, token=None):
                 if self.path in ("/api/v1/demo/replay","/api/v1/demo/tick"):
                     if data!={}: raise ValueError("empty object required")
                     return self.js(200,store.replay() if self.path.endswith("replay") else store.tick())
+                if self.path=="/api/v1/ai-security/import":
+                    if store.mode!="live":return self.js(403,{"error":"AI benchmark reports require live mode"})
+                    return self.js(200,store.import_ai_security(data))
                 if self.path=="/api/v1/auditor/import":
                     if store.mode!="live":return self.js(403,{"error":"auditor reports require live mode"})
                     return self.js(200,store.import_auditor(data))
@@ -162,12 +165,16 @@ def main():
     parser.add_argument("--wifi-port",type=int,help="Explicit Wi-Fi Lab loopback port")
     parser.add_argument("--security-box-port",type=int,help="Explicit Security Box loopback port")
     parser.add_argument("--poll-seconds",type=int,default=10)
+    parser.add_argument("--import-only",action="store_true",help="Live database for manual reports only; no source polling")
     args=parser.parse_args()
     if not 1024<=args.port<=65535:
         parser.error("port must be within 1024–65535")
     ports={k:v for k,v in (("wifi-lab",args.wifi_port),("security-box",args.security_box_port)) if v is not None}
-    if args.live != bool(ports):
-        parser.error("--live requires at least one explicit source port; source ports require --live")
+    if args.import_only:
+        if not args.live or ports:
+            parser.error("--import-only requires --live and no source ports")
+    elif args.live != bool(ports):
+        parser.error("--live requires at least one explicit source port or --import-only; source ports require --live")
     if any(not 1024<=p<=65535 or p==args.port for p in ports.values()) or len(set(ports.values()))!=len(ports):
         parser.error("source ports must be distinct, valid, and different from SOC port")
     if not 5<=args.poll_seconds<=300:
@@ -175,13 +182,13 @@ def main():
     os.umask(0o077)
     store=LiveStore(args.data_dir) if args.live else Store(args.data_dir)
     server,token=create_server(store,args.port)
-    poller=Poller(store,ports,args.poll_seconds) if args.live else None
+    poller=Poller(store,ports,args.poll_seconds) if ports else None
     try:
         if poller: poller.start()
-        else: store.replay()
+        elif not args.live: store.replay()
         print(f"JUN SOC {store.mode.upper()} — http://127.0.0.1:{args.port}/",flush=True)
         print(f"Session token: {token}",flush=True)
-        print("Read-only loopback polling; source provenance unverified. Ctrl+C to stop." if poller else "Synthetic data only. Ctrl+C to stop.",flush=True)
+        print("Read-only loopback polling; source provenance unverified. Ctrl+C to stop." if poller else ("Manual report import only; provenance unverified. Ctrl+C to stop." if args.live else "Synthetic data only. Ctrl+C to stop."),flush=True)
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nStopped.")

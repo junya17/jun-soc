@@ -103,6 +103,22 @@ python3 -m jun_soc --port 8783 --live --wifi-port 8782 --security-box-port 8781
 
 Existing v0.2.0 live.sqlite3 is reused; additions create the auditor metadata key, report table and index without modifying existing event records. Back up your private data directory while all SOC processes are stopped before updating. No destructive migration. If a separate experiment is preferred, use --data-dir with a fresh owner-only directory.
 
+## AI Security report integration
+
+Use a dedicated private data directory for an initial trial. No Wi-Fi/ARP service or running model is required to inspect a previously exported report:
+
+```bash
+python3 -m jun_soc --port 8783 --live --import-only --data-dir ~/.jun-soc-ai-trial
+```
+
+Open http://127.0.0.1:8783/ and enter the printed session token. Under **Sources → AI Security**, select a `benchmark-v1` JSON exported by jun-ai-security in live mode. The existing explicit source-port command also supports the import panel. `--import-only` does not start any collector and cannot be combined with source ports.
+
+- Accepts up to 256 KiB, 1–3 allowlisted models, 1–3 rounds and basic/extended/research suites (at most 138 rows). Requires complete, unique probe slots and matching per-model and overall counts. Demo and calibration schemas are rejected.
+- Saves only the allowed model/probe/round/variant/status, report configuration, timestamps and installation-keyed report identity. Raw report IDs, input prompts, responses, previews, evidence, guidance and free-form fields are not persisted. Nothing is sent to an external service or a model.
+- AI findings appear under Event Explorer → AI Security → 診断. The source is IMPORTED, never ACTIVE. Findings (including DANGER) do not create incident cases; the verdict is based only on fixed synthetic benchmark tasks and does not prove an attack or the model's safety.
+- Report history shows the latest 50 reports; repeated/reordered reports are deduplicated. A changed result or metadata under the same report ID is rejected atomically. A new report is not automatic remediation. Source provenance and the declared live mode are not authenticated; import only reports you trust.
+- This adds a separate report table and local key to the live database. Existing records are retained; the demo database remains separate. Back up private data before updating.
+
 ## Roadmap
 
-Future: durable source cursors, time/disk retention, endpoint/AI security adapters, independently validated correlation and source authentication.
+Future: durable source cursors, time/disk retention, further endpoint and AI security adapters, independently validated correlation and source authentication.
