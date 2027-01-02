@@ -4,10 +4,11 @@ import hashlib
 import json
 import secrets
 from .auditor import prepare_report, normalize_finding
+from . import ai_security
 import http.client
 import threading
 import time
-from .core import Store, UTC, now, strict_json
+from .core import Store, SOURCES, UTC, now, strict_json
 
 WINDOW_WIFI = 120
 WINDOW_ARP = 50
@@ -59,6 +60,8 @@ def record(typ, upstream_id, observed_at, evidence):
 def normalize_live(item):
     if isinstance(item,dict) and item.get("event_type")=="auditor_finding":
         return normalize_finding(item,timestamp)
+    if isinstance(item,dict) and item.get("event_type")=="ai_benchmark_result":
+        return ai_security.normalize_finding(item,timestamp)
     if type(item) is not dict or set(item)!={"event_type","upstream_id","observed_at","evidence"}:
         raise ValueError("invalid internal live record")
     typ=item["event_type"]
@@ -99,6 +102,7 @@ def normalize_live(item):
 
 class LiveStore(Store):
     mode="live"
+    sources=(*SOURCES,"ai-security")
     db_name="live.sqlite3"
     normalize_record=staticmethod(normalize_live)
     def __init__(self,directory):
@@ -108,10 +112,14 @@ class LiveStore(Store):
             db.execute("""CREATE TABLE IF NOT EXISTS audit_reports(
                 report_id TEXT PRIMARY KEY, target_id TEXT NOT NULL, diagnostic_mode TEXT NOT NULL,
                 observed_at TEXT NOT NULL, imported_at TEXT NOT NULL, counts TEXT NOT NULL)""")
+            db.execute("INSERT OR IGNORE INTO metadata VALUES('ai_security_key',?)",(secrets.token_hex(32),))
+            db.execute("""CREATE TABLE IF NOT EXISTS ai_reports(
+                report_id TEXT PRIMARY KEY, observed_at TEXT NOT NULL,
+                imported_at TEXT NOT NULL, report TEXT NOT NULL)""")
             db.execute("CREATE INDEX IF NOT EXISTS ix_source_kind_time ON events(source,kind,observed_at)")
         self._lock=threading.Lock()
         self._status={s:{"status":"disabled","live_connected":False,"last_success":None,"coverage":"not configured","source_mode":"unverified"}
-                      for s in ("security-box","wifi-lab","security-auditor")}
+                      for s in self.sources}
     def set_status(self,source,**fields):
         with self._lock:
             self._status[source].update(fields)
@@ -129,6 +137,24 @@ class LiveStore(Store):
             rows=db.execute("SELECT * FROM audit_reports ORDER BY observed_at DESC,report_id DESC LIMIT 50").fetchall()
             total=db.execute("SELECT COUNT(*) FROM audit_reports").fetchone()[0]
         return {"total":total,"items":[dict(r,counts=json.loads(r["counts"])) for r in rows],"limit":50}
+    def import_ai_security(self,data):
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            key=bytes.fromhex(db.execute("SELECT value FROM metadata WHERE key='ai_security_key'").fetchone()[0])
+            rows,report=ai_security.prepare_report(data,key,timestamp)
+            canonical=ai_security.canonical_report(report)
+            old=db.execute("SELECT report FROM ai_reports WHERE report_id=?",(report["report_id"],)).fetchone()
+            if old and old[0]!=canonical:
+                raise ValueError("AI benchmark report ID collision with changed metadata")
+            result=self._ingest(db,rows)
+            db.execute("INSERT OR IGNORE INTO ai_reports VALUES(?,?,?,?)",
+                       (report["report_id"],report["observed_at"],now(),canonical))
+        return {**result,"report":report}
+    def ai_reports(self):
+        with self.connect() as db:
+            rows=db.execute("SELECT report,imported_at FROM ai_reports ORDER BY observed_at DESC,report_id DESC LIMIT 50").fetchall()
+            total=db.execute("SELECT COUNT(*) FROM ai_reports").fetchone()[0]
+        return {"total":total,"items":[dict(json.loads(r["report"]),imported_at=r["imported_at"]) for r in rows],"limit":50}
     def correlations(self):
         # Bounded newest 100 ARP alert anchors; only nearest Wi-Fi quality alert within 5 minutes.
         with self.connect() as db:
@@ -161,9 +187,17 @@ class LiveStore(Store):
             for source in value["sources"]:
                 if source["name"]=="security-auditor":
                     source.update(status="imported",live_connected=False,last_success=latest["imported_at"],last_sample=latest["observed_at"],coverage=f"{reports['total']} manually imported reports; not live scanned")
+        ai_reports=self.ai_reports()
+        if ai_reports["items"]:
+            latest=ai_reports["items"][0]
+            for source in value["sources"]:
+                if source["name"]=="ai-security":
+                    source.update(status="imported",live_connected=False,last_success=latest["imported_at"],last_sample=latest["observed_at"],
+                                  coverage=f"{ai_reports['total']} manually imported synthetic benchmark reports; not a live sensor")
+        value["ai_reports"]=ai_reports
         value["audit_reports"]=reports
         value["correlations"]=self.correlations()
-        value["source_provenance"]="Local API reports; upstream identity and synthetic/real origin are not authenticated."
+        value["source_provenance"]="Local API and manual reports; upstream identity and synthetic/real origin are not authenticated."
         # Only numeric, minimized Wi-Fi evidence. Bounded latest 120 measurements.
         with self.connect() as db:
             rows=db.execute("SELECT payload FROM events WHERE source='wifi-lab' AND kind='observation' ORDER BY observed_at DESC LIMIT 480").fetchall()

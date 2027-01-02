@@ -99,6 +99,7 @@ def fixture(anchor):
 
 class Store:
     mode = "demo"
+    sources = SOURCES
     db_name = "demo.sqlite3"
     normalize_record = staticmethod(normalize)
     def __init__(self, directory):
@@ -257,4 +258,4 @@ class Store:
                 "reviewed":reviewed,"review_ratio":reviewed/alerts if alerts else None,"unverified":unverified,
                 "severities":severe,"states":statuses,"as_of":current.isoformat(timespec="seconds"),
                 "history":[{"hour":(start+dt.timedelta(hours=i)).isoformat(timespec="seconds"),"count":recent.get((start+dt.timedelta(hours=i)).isoformat()[:13],0)} for i in range(24)],
-                "sources":[{"name":s,"status":"demo_only","live_connected":False,"events":totals.get(s,0),"last_sample":last.get(s)} for s in SOURCES]}
+                "sources":[{"name":s,"status":"demo_only","live_connected":False,"events":totals.get(s,0),"last_sample":last.get(s)} for s in self.sources]}

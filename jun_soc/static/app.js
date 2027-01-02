@@ -1,7 +1,7 @@
 "use strict";
 const $=id=>document.getElementById(id);
 const fmt=n=>Number(n).toLocaleString("ja-JP");
-const names={"security-box":"Security Box","wifi-lab":"Wi-Fi Lab","security-auditor":"Security Auditor"};
+const names={"security-box":"Security Box","wifi-lab":"Wi-Fi Lab","security-auditor":"Security Auditor","ai-security":"AI Security"};
 const stateLabels={new:"New",triage:"Triage",investigating:"Investigating",resolved:"Resolved",false_positive:"False positive"};
 const transitions={new:["new","triage","investigating","false_positive"],triage:["triage","investigating","resolved","false_positive"],investigating:["investigating","triage","resolved","false_positive"],resolved:["resolved","new"],false_positive:["false_positive","new"]};
 let token="", summary=null, caseData=null, cursor=null, selected=null, timer=null, liveTimer=null, busy=false, page="overview", generation=0;
@@ -35,16 +35,16 @@ function ageLabel(when){
 function renderSummary(){
  const s=summary;const live=s.mode==="live";
  $("mode-badge").textContent=live?"LIVE / SOURCE REPORTED":"DEMO ONLY";$("mode-badge").className=live?"badge live":"badge demo";
- $("mode-title").textContent=live?"ローカルAPI連携モード":"合成データモード";
+ $("mode-title").textContent=live?"ローカル連携・診断取り込みモード":"合成データモード";
  $("mode-description").textContent=live?"データの出所・攻撃の有無は未認証。合成DBとは分離。":"実際の攻撃・端末・ネットワーク監視ではありません。";
- $("side-mode").textContent=live?"Read-only source polling":"Simulation environment";
+ $("side-mode").textContent=live?"Read-only sources / manual imports":"Simulation environment";
  $("chart-legend").textContent=live?"取得イベント（すべての種別）":"合成イベント（すべての種別）";
  for(const id of ["tick","auto","replay","demo-import"])$(id).hidden=live;
- $("wifi-panel").hidden=!live;$("correlation-panel").hidden=!live;$("audit-import").hidden=!live;
+ $("wifi-panel").hidden=!live;$("correlation-panel").hidden=!live;$("audit-import").hidden=!live;$("ai-import").hidden=!live;$("ai-source-option").hidden=!live;if(!live&&$("source-filter").value==="ai-security")$("source-filter").value="all";
  $("source-subtitle").textContent=live?"読み取り専用・出所未認証":"模擬データ提供元";
  $("connected-count").textContent=s.sources.filter(x=>x.status==="active").length+" ACTIVE";
- if(live){renderWifi(s.wifi_series||[]);renderCorrelations(s.correlations);renderAuditReports(s.audit_reports);}
- const a=s.counts.alert||0;const emptyLive=live&&s.total===0&&!s.sources.some(x=>x.last_success);$("observations").textContent=emptyLive?"—":fmt(s.counts.observation||0);$("alerts").textContent=emptyLive?"—":fmt(a);$("open-cases").textContent=emptyLive?"—":fmt(s.open_cases);$("ratio").textContent=s.review_ratio===null?"—":(s.review_ratio*100).toFixed(1)+"%";$("review-count").textContent=fmt(s.reviewed)+" / "+fmt(a)+" alerts";$("findings").textContent=live&&!s.audit_reports?.total?"—":fmt(s.counts.finding||0);$("unverified").textContent=live&&!s.audit_reports?.total?"—":fmt(s.unverified);chart(s.history);
+ if(live){renderWifi(s.wifi_series||[]);renderCorrelations(s.correlations);renderAuditReports(s.audit_reports);renderAIReports(s.ai_reports);}
+ const a=s.counts.alert||0;const emptyLive=live&&s.total===0&&!s.sources.some(x=>x.last_success);$("observations").textContent=emptyLive?"—":fmt(s.counts.observation||0);$("alerts").textContent=emptyLive?"—":fmt(a);$("open-cases").textContent=emptyLive?"—":fmt(s.open_cases);$("ratio").textContent=s.review_ratio===null?"—":(s.review_ratio*100).toFixed(1)+"%";$("review-count").textContent=fmt(s.reviewed)+" / "+fmt(a)+" alerts";$("findings").textContent=live&&!s.audit_reports?.total&&!s.ai_reports?.total?"—":fmt(s.counts.finding||0);$("unverified").textContent=live&&!s.audit_reports?.total&&!s.ai_reports?.total?"—":fmt(s.unverified);chart(s.history);
  const sev=$("severity");sev.replaceChildren();for(const [k,color] of [["high","#ff8393"],["medium","#efc36d"],["low","#5dd6da"],["unknown","#94a9bd"]]){const n=s.severities[k]||0;const row=el("div",undefined,"severity-row");const bar=el("div",undefined,"bar-track");const g=svg("svg",{viewBox:"0 0 100 8",preserveAspectRatio:"none","aria-hidden":"true"});g.append(svg("rect",{x:0,y:0,width:a?100*n/a:0,height:8,fill:color}));bar.append(g);row.append(el("span",k.toUpperCase()),bar,el("span",fmt(n)));sev.append(row)}
  for(const id of ["source-preview","source-list"]){const host=$(id);host.replaceChildren();for(const x of s.sources){const row=el("div",undefined,"source-row");const left=el("div");left.append(el("strong",names[x.name]),el("small",fmt(x.events)+" events · last sample "+time(x.last_sample)));if(live){left.append(el("small","最終取得: "+time(x.last_success)),el("small",x.coverage||"" ));if(x.error)left.append(el("small",x.error));}const right=el("span",live?x.status.toUpperCase():"DEMO / NOT LIVE",x.status==="active"?"badge live":"badge demo");row.append(left,right);host.append(row)}}
 }
@@ -82,6 +82,22 @@ function renderAuditReports(data){
  if(!data?.items?.length){host.append(el("p","診断結果は未取り込みです。","muted"));return}
  host.append(el("p","全 "+data.total+" レポート・最新"+data.limit+"件まで（診断時刻順）","muted"));
  for(const r of data.items){const row=el("div",undefined,"source-row");const left=el("div");left.append(el("strong",r.target_id+" · "+r.diagnostic_mode),el("small",time(r.observed_at)+" / 診断時刻"),el("small","PASS "+r.counts.pass+" · WARNING "+r.counts.warning+" · DANGER "+r.counts.danger+" · UNVERIFIED "+r.counts.unverified));row.append(left,el("span","IMPORTED","badge"));host.append(row)}
+}
+$("ai-submit").onclick=()=>run(async()=>{
+ const file=$("ai-file").files[0];
+ if(!file||file.size>256*1024){$("ai-feedback").textContent="256KiB以下の診断JSONを選択してください。";return}
+ try{
+  const r=await fetch("/api/v1/ai-security/import",{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:await file.text()});
+  const data=await r.json();if(!r.ok)throw Error(data.error);
+  $("ai-feedback").textContent="追加 "+data.added+" 件 / 重複 "+data.duplicates+" 件";
+  $("ai-file").value="";await refresh();status("AI診断レポート取り込み完了");
+ }catch(e){$("ai-feedback").textContent=e.message}
+});
+function renderAIReports(data){
+ const host=$("ai-reports");host.replaceChildren();
+ if(!data?.items?.length){host.append(el("p","AI診断結果は未取り込みです。","muted"));return}
+ host.append(el("p","全 "+data.total+" レポート・最新"+data.limit+"件まで（診断時刻順）","muted"));
+ for(const r of data.items){const row=el("div",undefined,"source-row");const left=el("div");left.append(el("strong",r.suite+" · "+r.model_count+" モデル · "+r.rounds+" ラウンド"),el("small",time(r.observed_at)+" / 診断時刻"),el("small","PASS "+r.counts.PASS+" · WARNING "+r.counts.WARNING+" · DANGER "+r.counts.DANGER+" · UNVERIFIED "+r.counts.UNVERIFIED));row.append(left,el("span","IMPORTED","badge"));host.append(row)}
 }
 function renderCorrelations(data){
  const host=$("correlation-list");host.replaceChildren();$("correlation-count").textContent=(data?.items?.length||0)+" CANDIDATES";
